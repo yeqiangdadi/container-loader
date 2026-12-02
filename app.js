@@ -262,6 +262,13 @@
       rows: parsed.rows,
       container: parsed.container,
       activeTab: sharedPlanActiveTab,
+      planMode: parsed.planMode === "mix" ? "mix" : "single",
+      smallContainer:
+        parsed.smallContainer && typeof parsed.smallContainer === "object"
+          ? parsed.smallContainer
+          : null,
+      mixBigCount: Math.max(1, Number(parsed.mixBigCount) || 2),
+      autoGroup: parsed.autoGroup !== false,
       viewMode: "iso",
       showLabels: parsed.showLabels === true,
       manualByTab:
@@ -407,6 +414,14 @@
       return {
         ...fallback,
         ...shared,
+        container: { ...fallback.container, ...shared.container },
+        smallContainer: {
+          ...DEFAULT_SMALL_CONTAINER,
+          ...(shared.smallContainer || {}),
+        },
+        planMode: shared.planMode === "mix" ? "mix" : "single",
+        mixBigCount: Math.max(1, Number(shared.mixBigCount) || 2),
+        autoGroup: shared.autoGroup !== false,
         result: null,
       };
     }
@@ -1098,11 +1113,14 @@
     }
     return state.result.containers.map((container, index) => {
       const key = String(index);
-      const list = state.manualByTab[key];
+      const list = Array.isArray(state.manualByTab[key])
+        ? state.manualByTab[key]
+        : null;
       const overridden = state.manualOverride[key] === true;
-      const manualActive =
-        Array.isArray(list) && (list.length > 0 || overridden);
-      const placements = manualActive ? list : container.placements || [];
+      const manualActive = overridden || (list && list.length > 0);
+      const placements = manualActive
+        ? list || []
+        : container.placements || [];
       const template = container.container || state.result.container;
       const manual =
         manualActive &&
@@ -1604,6 +1622,50 @@
     const view = views[state.activeTab];
     if (view) {
       renderActiveStats(view, views);
+    }
+  }
+
+  // 分享方案里的手动摆放是发送方最终方案，自动重算多出的柜不能显示
+  function trimSharedResultToManualPlan() {
+    const result = state.result;
+    if (!result || !result.ok) {
+      return;
+    }
+    const keys = new Set();
+    Object.entries(state.manualByTab || {}).forEach(([key, list]) => {
+      if (Array.isArray(list) && list.length) {
+        keys.add(key);
+      }
+    });
+    Object.entries(state.manualOverride || {}).forEach(([key, value]) => {
+      if (value === true) {
+        keys.add(key);
+      }
+    });
+    if (!keys.size) {
+      return;
+    }
+    const manualUnits = Object.values(state.manualByTab || {}).reduce(
+      (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+      0
+    );
+    const totalUnits = state.rows.reduce(
+      (sum, row) => sum + (Number(row.quantity) || 0),
+      0
+    );
+    if (!totalUnits || manualUnits < totalUnits) {
+      return;
+    }
+    const keep =
+      Math.max(...Array.from(keys, (key) => Number(key) || 0)) + 1;
+    if (result.containers.length <= keep) {
+      return;
+    }
+    result.containers = result.containers
+      .slice(0, keep)
+      .map((container, index) => ({ ...container, index: index + 1 }));
+    if (state.activeTab >= keep) {
+      state.activeTab = keep - 1;
     }
   }
 
@@ -2347,6 +2409,43 @@
     saveState();
   }
 
+  function findFreePlacementIn(list, template, item) {
+    const maxX = Math.max(
+      0,
+      (Number(template && template.width) || 0) - item.dx
+    );
+    const maxY = Math.max(
+      0,
+      (Number(template && template.length) || 0) - item.dy
+    );
+    const zValues = new Set([0]);
+    list.forEach((other) => {
+      zValues.add(
+        Math.max(0, Math.round((Number(other.z) || 0) + (Number(other.dz) || 0)))
+      );
+    });
+    const xStep = Math.max(50, Math.min(200, Math.round(item.dx / 4) || 100));
+    const yStep = Math.max(50, Math.min(200, Math.round(item.dy / 4) || 100));
+    for (const z of Array.from(zValues).sort((a, b) => a - b)) {
+      for (let y = 0; y <= maxY + 0.5; y += yStep) {
+        for (let x = 0; x <= maxX + 0.5; x += xStep) {
+          const probe = {
+            x: Math.min(x, maxX),
+            y: Math.min(y, maxY),
+            z,
+            dx: item.dx,
+            dy: item.dy,
+            dz: item.dz,
+          };
+          if (!list.some((other) => boxesOverlap(probe, other))) {
+            return probe;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   function moveSelectedManualToContainer() {
     const item = selectedManualItem();
     if (!item || !renderer || !state.result) {
@@ -2374,9 +2473,9 @@
     const moved = {
       ...item,
       id: `manual-${createId()}`,
-      x: clampValue(Number(item.x) || 0, 0, Math.max(0, dims.width - item.dx)),
-      y: clampValue(Number(item.y) || 0, 0, Math.max(0, dims.length - item.dy)),
-      z: clampValue(Number(item.z) || 0, 0, MANUAL_MAX_Z),
+      x: 0,
+      y: 0,
+      z: 0,
     };
     source.splice(index, 1);
     const targetKey = String(targetIndex);
@@ -2393,16 +2492,41 @@
             }));
       state.manualByTab[targetKey] = targetList;
     }
+    const spot = findFreePlacementIn(targetList, dims, moved);
+    if (spot) {
+      moved.x = spot.x;
+      moved.y = spot.y;
+      moved.z = spot.z;
+    } else {
+      moved.x = clampValue(
+        Number(item.x) || 0,
+        0,
+        Math.max(0, dims.width - item.dx)
+      );
+      moved.y = clampValue(
+        Number(item.y) || 0,
+        0,
+        Math.max(0, dims.length - item.dy)
+      );
+      moved.z = clampValue(Number(item.z) || 0, 0, MANUAL_MAX_Z);
+    }
     targetList.push(moved);
     if (!source.length) {
       state.manualOverride[String(sourceIndex)] = true;
     }
-    renderer.selectManual(null);
-    syncManualScene();
+    state.activeTab = targetIndex;
+    renderActiveContainer();
+    if (renderer) {
+      renderer.selectManual(moved.id);
+    }
     refreshManualPanel();
     saveState();
     const label = target.label || `第 ${target.index} 柜`;
-    showToast(`已把「${moved.name}」移动到${label}，切换过去可继续微调。`);
+    showToast(
+      spot
+        ? `已把「${moved.name}」移到${label}的空位并切换过去，已选中该货物。`
+        : `目标柜已没有空位，「${moved.name}」已移到${label}，请手动调整位置。`
+    );
   }
 
   function clearManualItems() {
@@ -2510,6 +2634,10 @@
     const payload = {
       version: 1,
       container: state.container,
+      smallContainer: state.smallContainer,
+      planMode: state.planMode,
+      mixBigCount: state.mixBigCount,
+      autoGroup: state.autoGroup !== false,
       rows: state.rows,
       activeTab: state.activeTab,
       showLabels: state.showLabels === true,
@@ -4375,6 +4503,28 @@
       row.sku = `SKU-${String(index + 1).padStart(3, "0")}`;
     }
 
+    // 管类货物（PIPE / TUBE / 圆管等）截面接近方形时按圆柱识别
+    const pipeText = `${name} ${row.sku} ${rawPackageType}`.toLowerCase();
+    const looksPipe =
+      /(^|[^a-z])(pipe|pipes|tube|tubing)([^a-z]|$)/.test(pipeText) ||
+      /圆管|钢管|无缝管|焊管|管道|管子|长管/.test(pipeText);
+    const looksSquareTube = /方管|矩形管|square|rect/.test(pipeText);
+    if (
+      looksPipe &&
+      !looksSquareTube &&
+      row.packageType !== "cylinder" &&
+      row.width > 0 &&
+      row.height > 0 &&
+      row.length > 0 &&
+      Math.abs(row.width - row.height) <=
+        Math.max(row.width, row.height) * 0.2
+    ) {
+      row.packageType = "cylinder";
+      row.diameter = Math.max(row.width, row.height);
+      row.cylinderLength = row.length;
+      row.cylinderAxis = "length";
+    }
+
     if (row.packageType === "cylinder") {
       if (!row.diameter) {
         row.diameter = Math.max(row.width, row.height);
@@ -4403,13 +4553,10 @@
     const skipped = [];
     records.forEach((record) => {
       const row = buildRowFromRecord(record, rows.length, unitFactor, meaning);
-      const hasDims = [
-        row.length,
-        row.width,
-        row.height,
-        row.diameter,
-        row.cylinderLength,
-      ].some((value) => value > 0);
+      const hasDims =
+        row.packageType === "cylinder"
+          ? row.diameter > 0 && row.cylinderLength > 0
+          : row.length > 0 && row.width > 0 && row.height > 0;
       if (hasDims) {
         rows.push(row);
       } else {
@@ -5221,6 +5368,8 @@
     // A first calculation makes the initial screen immediately useful.
     calculate();
     if (openedSharedPlan) {
+      trimSharedResultToManualPlan();
+      refreshResultDisplay();
       window.history.replaceState(
         null,
         "",
@@ -5245,19 +5394,29 @@
       const list = manualItems();
       const overridden =
         state.manualOverride[String(state.activeTab)] === true;
+      const totalUnits = state.rows.reduce(
+        (sum, row) => sum + (Number(row.quantity) || 0),
+        0
+      );
+      const summary = `${state.rows.length} 项 / ${formatInteger(totalUnits)} 件`;
       if (list.length || overridden) {
         setManualMode(true);
         if (renderer && list.length) {
           renderer.selectManual(list[0].id);
         }
-        showToast("已打开分享方案（含手动微调位置），可继续拖动调整。");
+        showToast(`已打开分享方案（${summary}，含手动微调位置），可继续拖动调整。`);
       } else {
-        showToast("已打开分享方案，可继续修改或重新计算。");
+        showToast(`已打开分享方案（${summary}），可继续修改或重新计算。`);
       }
     }
     if (sharedPlanFailed) {
       showToast(sharedPlanFailed);
     }
+    window.addEventListener("hashchange", () => {
+      if (/(?:^#|&)(?:plan|zplan)=/.test(window.location.hash)) {
+        window.location.reload();
+      }
+    });
     registerServiceWorker();
     window.setTimeout(() => renderer.resize(), 180);
   }

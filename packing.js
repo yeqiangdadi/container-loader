@@ -2039,7 +2039,18 @@
     );
     const itemsById = Object.fromEntries(items.map((item) => [item.id, item]));
     let pendingUnits = units.slice();
-    let pendingItems = items.filter((item) => !groupedIds.has(item.id));
+    const remainingById = new Map(
+      items
+        .filter((item) => !groupedIds.has(item.id))
+        .map((item) => [item.id, item.quantity])
+    );
+    const pendingItems = () =>
+      items
+        .filter(
+          (item) =>
+            !groupedIds.has(item.id) && (remainingById.get(item.id) || 0) > 0
+        )
+        .map((item) => ({ ...item, quantity: remainingById.get(item.id) }));
     const containers = [];
 
     const expand = (placements) =>
@@ -2078,7 +2089,7 @@
       const eligibleUnits = pendingUnits.filter((unit) =>
         itemFitsContainer(unit, template)
       );
-      const eligibleItems = pendingItems.filter((item) =>
+      const eligibleItems = pendingItems().filter((item) =>
         itemFitsContainer(item, template)
       );
       let candidates = unitsOnly
@@ -2147,17 +2158,31 @@
       );
       const expanded = expand([...lanePlacements, ...shifted]);
       const placedIds = new Set(packed.placements.map((placement) => placement.itemId));
-      const laneIds = new Set(lanePlacements.map((placement) => placement.itemId));
 
       containers.push(measure(expanded, template, label));
+      const packedCounts = new Map();
+      packed.placements.forEach((placement) => {
+        packedCounts.set(
+          placement.itemId,
+          (packedCounts.get(placement.itemId) || 0) + 1
+        );
+      });
+      if (laneItem) {
+        packedCounts.set(laneItem.id, (packedCounts.get(laneItem.id) || 0) + 1);
+      }
+      packedCounts.forEach((count, itemId) => {
+        if (remainingById.has(itemId)) {
+          remainingById.set(
+            itemId,
+            Math.max(0, remainingById.get(itemId) - count)
+          );
+        }
+      });
       pendingUnits = pendingUnits.filter((unit) => !placedIds.has(unit.id));
-      pendingItems = pendingItems.filter(
-        (item) => !placedIds.has(item.id) && !laneIds.has(item.id)
-      );
     }
 
     const unloaded = [
-      ...pendingItems.map((item) => ({
+      ...pendingItems().map((item) => ({
         itemId: item.id,
         name: item.name,
         sku: item.sku,
@@ -2182,7 +2207,7 @@
           `仍有 ${unloaded.reduce(
             (sum, item) => sum + item.count,
             0
-          )} 件货物未能装载，请检查重量、旋转或叠放限制。`
+          )} 件货物未能装载。混装模式柜数固定，可增加大柜数量，或改用「单一柜型」自动追加同型柜。`
         );
       }
       return {
