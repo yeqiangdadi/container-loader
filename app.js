@@ -2518,6 +2518,7 @@
     renderActiveContainer();
     if (renderer) {
       renderer.selectManual(moved.id);
+      renderer.alertManual(moved.id);
     }
     refreshManualPanel();
     saveState();
@@ -2732,6 +2733,9 @@
       this.manualGhost = null;
       this.showLabels = false;
       this.manualDrag = null;
+      this.alertManualId = null;
+      this.alertUntil = 0;
+      this.alertFrame = 0;
       this.onManualAdd = null;
       this.onManualSelectionChange = null;
       this.onManualChange = null;
@@ -2899,8 +2903,31 @@
       this.manualGhost = null;
       this.manualDrag = null;
       this.selectedManualId = null;
+      this.alertManualId = null;
       this.canvas.style.cursor = "";
       this.requestDraw();
+    }
+
+    alertManual(id, duration = 5200) {
+      if (!id) {
+        return;
+      }
+      this.alertManualId = id;
+      this.alertUntil = performance.now() + duration;
+      if (this.alertFrame) {
+        return;
+      }
+      const tick = () => {
+        this.alertFrame = 0;
+        this.draw();
+        if (performance.now() < this.alertUntil) {
+          this.alertFrame = window.requestAnimationFrame(tick);
+        } else {
+          this.alertManualId = null;
+          this.requestDraw();
+        }
+      };
+      this.alertFrame = window.requestAnimationFrame(tick);
     }
 
     setManualPlacements(list) {
@@ -3610,6 +3637,15 @@
         (item) => item.id === this.selectedManualId
       );
       if (selected) {
+        const alerting =
+          this.alertManualId === selected.id &&
+          performance.now() < this.alertUntil;
+        const pulse = alerting
+          ? (Math.sin(performance.now() / 150) + 1) / 2
+          : 0;
+        const strokeColor = alerting
+          ? `rgba(255, 106, 0, ${0.8 + 0.2 * pulse})`
+          : "rgba(255, 106, 0, 0.95)";
         const p = (x, y, z) =>
           this.projectPoint({ x, y, z }, template, fitScale);
         const footprint = [
@@ -3619,9 +3655,19 @@
           p(selected.x, selected.y + selected.dy, selected.z),
         ];
         ctx.save();
+        if (alerting) {
+          ctx.fillStyle = `rgba(255, 138, 0, ${0.16 + 0.16 * pulse})`;
+          ctx.beginPath();
+          ctx.moveTo(footprint[0].x, footprint[0].y);
+          footprint.slice(1).forEach((point) => {
+            ctx.lineTo(point.x, point.y);
+          });
+          ctx.closePath();
+          ctx.fill();
+        }
         ctx.setLineDash([5, 4]);
-        ctx.strokeStyle = "rgba(11, 111, 103, 0.72)";
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = alerting ? 2 + pulse : 1.2;
         ctx.beginPath();
         ctx.moveTo(footprint[0].x, footprint[0].y);
         footprint.slice(1).forEach((point) => {
@@ -3631,10 +3677,40 @@
         ctx.stroke();
         ctx.restore();
         this.strokeBox(selected, template, fitScale, {
-          color: "rgba(11, 111, 103, 0.95)",
-          width: 2,
-          halo: "rgba(255, 255, 255, 0.85)",
+          color: strokeColor,
+          width: alerting ? 3.2 + 1.8 * pulse : 2.4,
+          halo: "rgba(255, 255, 255, 0.95)",
         });
+        if (alerting) {
+          const top = p(
+            selected.x + selected.dx / 2,
+            selected.y + selected.dy / 2,
+            selected.z + selected.dz
+          );
+          const text = `已移动 · ${selected.boxNo || selected.name || "货物"}`;
+          ctx.save();
+          ctx.font =
+            '700 12px "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif';
+          ctx.textAlign = "center";
+          ctx.textBaseline = "bottom";
+          const width = ctx.measureText(text).width + 18;
+          const labelX = top.x;
+          const labelY = Math.max(19, top.y - 10);
+          ctx.fillStyle = "rgba(255, 106, 0, 0.96)";
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === "function") {
+            ctx.roundRect(labelX - width / 2, labelY - 18, width, 20, 10);
+          } else {
+            ctx.rect(labelX - width / 2, labelY - 18, width, 20);
+          }
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(text, labelX, labelY - 3);
+          ctx.restore();
+        }
       }
       if (this.manualGhost) {
         this.strokeBox(this.manualGhost, template, fitScale, {
