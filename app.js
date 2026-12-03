@@ -2626,15 +2626,32 @@
     return copied;
   }
 
-  function openShareModal(link, copied) {
+  const PUBLIC_SHARE_BASE = "https://yeqiangdadi.github.io/container-loader/";
+
+  function shareBaseUrl() {
+    const { protocol, hostname } = window.location;
+    const isLocal =
+      protocol === "file:" ||
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "[::1]" ||
+      hostname === "::1" ||
+      hostname.endsWith(".local");
+    return isLocal ? PUBLIC_SHARE_BASE : window.location.href;
+  }
+
+  function openShareModal(link, copied, swapped) {
     if (!elements.shareModal) {
       return;
     }
     elements.shareLinkArea.value = link;
     if (elements.shareModalHint) {
-      elements.shareModalHint.textContent = copied
+      const copyHint = copied
         ? "链接已复制到剪贴板"
         : "浏览器不允许自动复制，请点击输入框全选后手动复制";
+      elements.shareModalHint.textContent = swapped
+        ? `${copyHint}；当前是本地地址，已替换为线上地址`
+        : copyHint;
     }
     elements.shareModal.hidden = false;
     elements.shareLinkArea.focus();
@@ -2650,6 +2667,7 @@
 
   async function sharePlan() {
     let url;
+    let swapped = false;
     try {
       const manualByTab = {};
       Object.entries(state.manualByTab || {}).forEach(([key, list]) => {
@@ -2677,7 +2695,9 @@
         manualByTab,
         manualOverride,
       };
-      url = new URL(window.location.href);
+      const base = shareBaseUrl();
+      swapped = base !== window.location.href;
+      url = new URL(base);
       url.hash = await encodeSharedPayload(JSON.stringify(payload));
       url = url.href;
     } catch {
@@ -2694,7 +2714,7 @@
     if (copied) {
       showToast("分享链接已复制，打开后会恢复柜型、货物和手动微调位置。");
     }
-    openShareModal(url, copied);
+    openShareModal(url, copied, swapped);
   }
 
   async function installApp() {
