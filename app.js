@@ -125,6 +125,12 @@
     calculateButton: document.querySelector("#calculateButton"),
     installButton: document.querySelector("#installButton"),
     shareButton: document.querySelector("#shareButton"),
+    shareModal: document.querySelector("#shareModal"),
+    shareLinkArea: document.querySelector("#shareLinkArea"),
+    shareCopyButton: document.querySelector("#shareCopyButton"),
+    shareCloseButton: document.querySelector("#shareCloseButton"),
+    shareModalCloseButton: document.querySelector("#shareModalCloseButton"),
+    shareModalHint: document.querySelector("#shareModalHint"),
     resetButton: document.querySelector("#resetButton"),
     exportButton: document.querySelector("#exportButton"),
     printButton: document.querySelector("#printButton"),
@@ -2620,49 +2626,75 @@
     return copied;
   }
 
-  async function sharePlan() {
-    const manualByTab = {};
-    Object.entries(state.manualByTab || {}).forEach(([key, list]) => {
-      if (Array.isArray(list) && list.length) {
-        manualByTab[key] = packManualList(list);
-      }
-    });
-    const manualOverride = Object.fromEntries(
-      Object.entries(state.manualOverride || {}).filter(([, value]) => value === true)
-    );
-    const hasManual =
-      Object.keys(manualByTab).length > 0 || Object.keys(manualOverride).length > 0;
-    const payload = {
-      version: 1,
-      container: state.container,
-      smallContainer: state.smallContainer,
-      planMode: state.planMode,
-      mixBigCount: state.mixBigCount,
-      autoGroup: state.autoGroup !== false,
-      rows: state.rows,
-      activeTab: state.activeTab,
-      showLabels: state.showLabels === true,
-      manualVersion: MANUAL_COPY_VERSION,
-      manualFormat: 2,
-      manualByTab,
-      manualOverride,
-    };
-    const url = new URL(window.location.href);
-    url.hash = await encodeSharedPayload(JSON.stringify(payload));
-    try {
-      const copied = await copyText(url.href);
-      if (copied) {
-        showToast(
-          hasManual
-            ? "分享链接已复制，打开后会恢复柜型、货物和手动微调位置。"
-            : "分享链接已复制，打开后会恢复当前柜型和货物数据。"
-        );
-      } else {
-        window.prompt("请复制分享链接", url.href);
-      }
-    } catch {
-      window.prompt("请复制分享链接", url.href);
+  function openShareModal(link, copied) {
+    if (!elements.shareModal) {
+      return;
     }
+    elements.shareLinkArea.value = link;
+    if (elements.shareModalHint) {
+      elements.shareModalHint.textContent = copied
+        ? "链接已复制到剪贴板"
+        : "浏览器不允许自动复制，请点击输入框全选后手动复制";
+    }
+    elements.shareModal.hidden = false;
+    elements.shareLinkArea.focus();
+    elements.shareLinkArea.select();
+    elements.shareLinkArea.setSelectionRange(0, link.length);
+  }
+
+  function closeShareModal() {
+    if (elements.shareModal) {
+      elements.shareModal.hidden = true;
+    }
+  }
+
+  async function sharePlan() {
+    let url;
+    try {
+      const manualByTab = {};
+      Object.entries(state.manualByTab || {}).forEach(([key, list]) => {
+        if (Array.isArray(list) && list.length) {
+          manualByTab[key] = packManualList(list);
+        }
+      });
+      const manualOverride = Object.fromEntries(
+        Object.entries(state.manualOverride || {}).filter(([, value]) => value === true)
+      );
+      const hasManual =
+        Object.keys(manualByTab).length > 0 || Object.keys(manualOverride).length > 0;
+      const payload = {
+        version: 1,
+        container: state.container,
+        smallContainer: state.smallContainer,
+        planMode: state.planMode,
+        mixBigCount: state.mixBigCount,
+        autoGroup: state.autoGroup !== false,
+        rows: state.rows,
+        activeTab: state.activeTab,
+        showLabels: state.showLabels === true,
+        manualVersion: MANUAL_COPY_VERSION,
+        manualFormat: 2,
+        manualByTab,
+        manualOverride,
+      };
+      url = new URL(window.location.href);
+      url.hash = await encodeSharedPayload(JSON.stringify(payload));
+      url = url.href;
+    } catch {
+      showToast("生成分享链接失败，请重试。");
+      return;
+    }
+
+    let copied = false;
+    try {
+      copied = await copyText(url);
+    } catch {
+      copied = false;
+    }
+    if (copied) {
+      showToast("分享链接已复制，打开后会恢复柜型、货物和手动微调位置。");
+    }
+    openShareModal(url, copied);
   }
 
   async function installApp() {
@@ -5243,6 +5275,9 @@
       if (event.key === "Escape" && !elements.importModal.hidden) {
         closeImportModal();
       }
+      if (event.key === "Escape" && elements.shareModal && !elements.shareModal.hidden) {
+        closeShareModal();
+      }
     });
     elements.calculateButton.addEventListener("click", () => {
       invalidateManualCopies();
@@ -5250,6 +5285,34 @@
     });
     elements.installButton.addEventListener("click", installApp);
     elements.shareButton.addEventListener("click", sharePlan);
+    if (elements.shareModal) {
+      elements.shareModal.addEventListener("click", (event) => {
+        if (event.target === elements.shareModal) {
+          closeShareModal();
+        }
+      });
+      elements.shareCloseButton.addEventListener("click", closeShareModal);
+      elements.shareModalCloseButton.addEventListener("click", closeShareModal);
+      elements.shareCopyButton.addEventListener("click", async () => {
+        const link = elements.shareLinkArea.value;
+        elements.shareLinkArea.focus();
+        elements.shareLinkArea.select();
+        let copied = false;
+        try {
+          copied = await copyText(link);
+        } catch {
+          copied = false;
+        }
+        if (!copied) {
+          try {
+            copied = document.execCommand("copy");
+          } catch {
+            copied = false;
+          }
+        }
+        showToast(copied ? "链接已复制。" : "复制失败，请长按链接手动复制。");
+      });
+    }
     elements.resetButton.addEventListener("click", resetApp);
     elements.exportButton.addEventListener("click", exportCsv);
     elements.printButton.addEventListener("click", () => window.print());

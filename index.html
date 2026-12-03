@@ -562,9 +562,41 @@ A002	纸箱B	800	600	500	120	25"></textarea>
       </div>
     </div>
 
+    <div class="modal-backdrop" id="shareModal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-label="分享装柜方案">
+        <div class="modal-head">
+          <div>
+            <span class="eyebrow">分享</span>
+            <h2>分享装柜方案</h2>
+          </div>
+          <button class="icon-button" id="shareCloseButton" type="button" aria-label="关闭">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="import-body">
+          <div class="import-pane">
+            <p class="pane-hint">
+              复制下面的链接发给对方，打开后会自动恢复柜型、货物和手动微调位置。
+              链接包含当前货物数据，请只发给需要的同事。
+            </p>
+            <textarea id="shareLinkArea" rows="6" readonly aria-label="分享链接"></textarea>
+          </div>
+        </div>
+
+        <div class="modal-foot">
+          <span class="foot-hint" id="shareModalHint"></span>
+          <button class="button" id="shareModalCloseButton" type="button">关闭</button>
+          <button class="button button-primary" id="shareCopyButton" type="button">复制链接</button>
+        </div>
+      </div>
+    </div>
+
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script src="./xlsx.full.min.js"></script>
     <script src="./packing.js?v=27"></script>
-    <script src="./app.js?v=55"></script>
+    <script src="./app.js?v=56"></script>
   </body>
 </html>
