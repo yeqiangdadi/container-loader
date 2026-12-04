@@ -1099,6 +1099,7 @@ svg {
 .manual-panel.collapsed #manualStatus,
 .manual-panel.collapsed .manual-form,
 .manual-panel.collapsed .manual-actions,
+.manual-panel.collapsed .manual-tools,
 .manual-panel.collapsed .manual-hint {
   display: none;
 }
@@ -1184,6 +1185,15 @@ svg {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px;
+}
+
+.manual-tools {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
 }
 
 .manual-move select:disabled {
@@ -1644,6 +1654,10 @@ svg {
   }
 
   .field-dimensions .dimension-inputs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .manual-tools {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 

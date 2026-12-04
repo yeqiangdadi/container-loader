@@ -131,6 +131,10 @@
     shareCloseButton: document.querySelector("#shareCloseButton"),
     shareModalCloseButton: document.querySelector("#shareModalCloseButton"),
     shareModalHint: document.querySelector("#shareModalHint"),
+    manualAddBigButton: document.querySelector("#manualAddBigButton"),
+    manualAddSmallButton: document.querySelector("#manualAddSmallButton"),
+    manualDeleteContainerButton: document.querySelector("#manualDeleteContainerButton"),
+    manualUndoButton: document.querySelector("#manualUndoButton"),
     resetButton: document.querySelector("#resetButton"),
     exportButton: document.querySelector("#exportButton"),
     printButton: document.querySelector("#printButton"),
@@ -202,6 +206,10 @@
   let toastTimer = null;
   let renderer = null;
   let deferredInstallPrompt = null;
+  const manualHistory = [];
+  const MANUAL_HISTORY_LIMIT = 30;
+  let dragStartSnapshot = null;
+  let skipAutoManualImport = false;
 
   function createId() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -225,6 +233,7 @@
       manualMode: false,
       manualByTab: {},
       manualOverride: {},
+      extraTabs: [],
       showLabels: false,
     };
   }
@@ -293,6 +302,16 @@
         parsed.manualOverride && typeof parsed.manualOverride === "object"
           ? parsed.manualOverride
           : {},
+      extraTabs: Array.isArray(parsed.extraTabs)
+        ? parsed.extraTabs.filter(
+            (entry) =>
+              entry &&
+              entry.template &&
+              Number(entry.template.width) > 0 &&
+              Number(entry.template.length) > 0 &&
+              Number(entry.template.height) > 0
+          )
+        : [],
     };
   }
 
@@ -441,7 +460,12 @@
         ...saved.container,
       };
       if (CONTAINERS[savedContainer.id]) {
-        Object.assign(savedContainer, CONTAINERS[savedContainer.id]);
+        // 只补齐新增字段，保留用户改过的承重、叠层和柜内尺寸
+        Object.entries(CONTAINERS[savedContainer.id]).forEach(([key, value]) => {
+          if (savedContainer[key] === undefined || savedContainer[key] === null) {
+            savedContainer[key] = value;
+          }
+        });
       }
       // 旧版默认 100% 支撑，新规则默认 80%，把没单独改过的行迁移过来
       const savedRows =
@@ -477,6 +501,16 @@
           saved.manualOverride && typeof saved.manualOverride === "object"
             ? saved.manualOverride
             : {},
+        extraTabs: Array.isArray(saved.extraTabs)
+          ? saved.extraTabs.filter(
+              (entry) =>
+                entry &&
+                entry.template &&
+                Number(entry.template.width) > 0 &&
+                Number(entry.template.length) > 0 &&
+                Number(entry.template.height) > 0
+            )
+          : [],
       };
     } catch {
       return fallback;
@@ -500,6 +534,7 @@
           manualVersion: MANUAL_COPY_VERSION,
           manualByTab: state.manualByTab,
           manualOverride: state.manualOverride,
+          extraTabs: state.extraTabs,
           supportDefaultVersion: 2,
         })
       );
@@ -1070,18 +1105,38 @@
     });
   }
 
-  function calculate() {
+  function calculate(options = {}) {
+    if (options.preserveExtras !== true) {
+      state.extraTabs = [];
+    }
     const rows = collectRows();
-    const result =
-      state.planMode === "mix"
-        ? planLoadSequence(rows, sequenceContainers(), {
-            autoGroup: state.autoGroup !== false,
-            laneClearance: 100,
-          })
-        : planLoad(rows, state.container);
+    let result;
+    if (state.planMode === "mix") {
+      result = planLoadSequence(rows, sequenceContainers(), {
+        autoGroup: state.autoGroup !== false,
+        laneClearance: 100,
+      });
+      if (result.containers.length) {
+        padEmptySequenceContainers(result);
+        const missing = (result.unloaded || []).reduce(
+          (sum, entry) => sum + (Number(entry.count) || 0),
+          0
+        );
+        if (!result.ok && missing) {
+          result.partial = true;
+          result.unloadedCount = missing;
+          result.ok = true;
+        }
+      }
+    } else {
+      result = planLoad(rows, state.container);
+    }
+    appendExtraContainers(result);
     applyBoxNumbers(result);
     state.result = result;
     state.activeTab = 0;
+    manualHistory.length = 0;
+    updateUndoButton();
     saveState();
 
     if (!result.ok) {
@@ -1090,11 +1145,66 @@
     }
 
     renderResult(result);
+    if (result.partial) {
+      showToast(
+        `混装柜数不够：已装入 ${result.totals.units} 件，还有 ${result.unloadedCount} 件未装，可补柜或改单一柜型。`
+      );
+      return;
+    }
     showToast(
       result.sequence
         ? `${result.totals.containers} 个柜混装完成，全部货物已分配。`
         : `${result.totals.containers} 个${result.container.name}可装载全部货物。`
     );
+  }
+
+  function emptyResultContainer(template, label, index, extraId) {
+    return {
+      index,
+      label,
+      container: template,
+      placements: [],
+      summary: [],
+      weight: 0,
+      volume: 0,
+      cbm: 0,
+      volumeUtilization: 0,
+      weightUtilization: 0,
+      strategy: "empty",
+      empty: true,
+      ...(extraId ? { extraId } : {}),
+    };
+  }
+
+  function padEmptySequenceContainers(result) {
+    if (!result.sequence) {
+      return;
+    }
+    const existing = new Set(result.containers.map((container) => container.label));
+    sequenceContainers().forEach((template, index) => {
+      const label = template.label || `第 ${index + 1} 柜`;
+      if (!existing.has(label)) {
+        result.containers.push(
+          emptyResultContainer(template, label, result.containers.length + 1)
+        );
+      }
+    });
+  }
+
+  function appendExtraContainers(result) {
+    if (!result || !result.ok || !Array.isArray(state.extraTabs)) {
+      return;
+    }
+    state.extraTabs.forEach((entry) => {
+      result.containers.push(
+        emptyResultContainer(
+          entry.template,
+          entry.label,
+          result.containers.length + 1,
+          entry.id
+        )
+      );
+    });
   }
 
   function showEmpty() {
@@ -1371,7 +1481,9 @@
       totals.manual ? "手动 · " : ""
     }平均容积率 ${percent(totals.volumeUtilization)}`;
     elements.metricContainers.textContent = formatInteger(totals.containers);
-    elements.metricContainersHint.textContent = totals.emptyContainers
+    elements.metricContainersHint.textContent = state.result.partial
+      ? `${formatInteger(state.result.unloadedCount || 0)} 件未装载 · 可手动补柜`
+      : totals.emptyContainers
       ? `${
           totals.containers ? "另 " : ""
         }${totals.emptyContainers} 个空柜未计入`
@@ -1662,6 +1774,9 @@
     if (!totalUnits || manualUnits < totalUnits) {
       return;
     }
+    if (result.containers.some((container) => container.extraId)) {
+      return;
+    }
     const keep =
       Math.max(...Array.from(keys, (key) => Number(key) || 0)) + 1;
     if (result.containers.length <= keep) {
@@ -1677,12 +1792,29 @@
 
   function renderResult(result) {
     elements.emptyState.hidden = true;
-    elements.resultError.hidden = true;
     elements.resultContent.hidden = false;
     const views = containerViews();
     updateResultHeader(views);
     updateContainerTabs(views);
     renderActiveContainer();
+    if (result.partial) {
+      const missing = Number(result.unloadedCount) || 0;
+      elements.resultError.hidden = false;
+      elements.resultError.innerHTML = `
+        <strong>${
+          result.sequence
+            ? "固定柜数装不下：自动排布只分配了部分货物"
+            : "当前柜数装不下全部货物"
+        }</strong>
+        <ul>
+          <li>还有 ${formatInteger(missing)} 件货物未装入，下方只显示已装部分。</li>
+          <li>可进入「手动微调」用「＋ 大柜 / ＋ 小柜」补柜，新柜会自动装入剩余货物；也可改用「单一柜型」自动追加同型柜。</li>
+        </ul>
+      `;
+    } else {
+      elements.resultError.hidden = true;
+      elements.resultError.innerHTML = "";
+    }
   }
 
   function rowBoxLabel(row) {
@@ -1902,6 +2034,330 @@
     return Boolean(importReplaceAt) && Date.now() - importReplaceAt < 5000;
   }
 
+  function snapshotManualState() {
+    return {
+      manualByTab: JSON.parse(JSON.stringify(state.manualByTab || {})),
+      manualOverride: { ...(state.manualOverride || {}) },
+      containers:
+        state.result && Array.isArray(state.result.containers)
+          ? JSON.parse(JSON.stringify(state.result.containers))
+          : null,
+      extraTabs: JSON.parse(JSON.stringify(state.extraTabs || [])),
+      unloaded:
+        state.result && Array.isArray(state.result.unloaded)
+          ? JSON.parse(JSON.stringify(state.result.unloaded))
+          : [],
+      partial: Boolean(state.result && state.result.partial),
+      unloadedCount: Number(state.result && state.result.unloadedCount) || 0,
+      activeTab: state.activeTab,
+    };
+  }
+
+  function pushManualHistory(snapshot) {
+    const snap = snapshot || snapshotManualState();
+    const last = manualHistory[manualHistory.length - 1];
+    if (last && JSON.stringify(last) === JSON.stringify(snap)) {
+      return;
+    }
+    manualHistory.push(snap);
+    if (manualHistory.length > MANUAL_HISTORY_LIMIT) {
+      manualHistory.shift();
+    }
+    updateUndoButton();
+  }
+
+  function updateUndoButton() {
+    if (elements.manualUndoButton) {
+      elements.manualUndoButton.disabled = !manualHistory.length;
+    }
+  }
+
+  function undoManual() {
+    if (!manualHistory.length) {
+      showToast("没有可撤回的操作。");
+      return;
+    }
+    const snap = manualHistory.pop();
+    state.manualByTab = snap.manualByTab || {};
+    state.manualOverride = snap.manualOverride || {};
+    state.extraTabs = snap.extraTabs || [];
+    if (state.result && Array.isArray(snap.containers)) {
+      state.result.containers = snap.containers;
+      state.result.containers.forEach((container, index) => {
+        container.index = index + 1;
+      });
+      state.result.unloaded = snap.unloaded || [];
+      state.result.partial = Boolean(snap.partial);
+      state.result.unloadedCount = Number(snap.unloadedCount) || 0;
+    }
+    const count =
+      state.result && Array.isArray(state.result.containers)
+        ? state.result.containers.length
+        : 0;
+    state.activeTab = Math.max(
+      0,
+      Math.min(Number(snap.activeTab) || 0, Math.max(0, count - 1))
+    );
+    if (renderer) {
+      renderer.selectManual(null);
+    }
+    skipAutoManualImport = true;
+    if (state.result && state.result.ok) {
+      renderResult(state.result);
+    }
+    skipAutoManualImport = false;
+    updateUndoButton();
+    saveState();
+    showToast("已撤回上一步。");
+  }
+
+  function syncUnloadedState() {
+    if (!state.result) {
+      return;
+    }
+    const count = Array.isArray(state.result.unloaded)
+      ? state.result.unloaded.reduce(
+          (sum, entry) => sum + (Number(entry.count) || 0),
+          0
+        )
+      : 0;
+    state.result.unloadedCount = count;
+    state.result.partial = count > 0;
+  }
+
+  function packUnloadedInto(template) {
+    const result = state.result;
+    if (!result || !Array.isArray(result.unloaded) || !result.unloaded.length) {
+      return null;
+    }
+    const rowsById = new Map(collectRows().map((row) => [row.id, row]));
+    const rowsBySku = new Map(
+      [...rowsById.values()]
+        .filter((row) => String(row.sku || "").trim())
+        .map((row) => [String(row.sku).trim(), row])
+    );
+    const entryRow = new Map();
+    const counts = new Map();
+    result.unloaded.forEach((entry) => {
+      const row =
+        rowsById.get(entry.itemId) ||
+        (entry.sku && rowsBySku.get(String(entry.sku).trim())) ||
+        null;
+      if (!row) {
+        return;
+      }
+      entryRow.set(entry, row.id);
+      counts.set(row.id, (counts.get(row.id) || 0) + (Number(entry.count) || 0));
+    });
+    const candidates = [...counts.entries()]
+      .filter(([, quantity]) => quantity > 0)
+      .map(([id, quantity]) => ({ ...rowsById.get(id), quantity }));
+    if (!candidates.length) {
+      return null;
+    }
+    const plan = planLoad(candidates, template);
+    const packed = plan.containers[0];
+    if (!packed || !packed.placements.length) {
+      return null;
+    }
+    const packedCounts = new Map();
+    packed.placements.forEach((placement) => {
+      if (!placement.itemId) {
+        return;
+      }
+      packedCounts.set(
+        placement.itemId,
+        (packedCounts.get(placement.itemId) || 0) + 1
+      );
+    });
+    result.unloaded = result.unloaded
+      .map((entry) => {
+        const count = Number(entry.count) || 0;
+        const rowId = entryRow.get(entry);
+        const used = rowId
+          ? Math.min(count, packedCounts.get(rowId) || 0)
+          : 0;
+        if (used > 0) {
+          packedCounts.set(rowId, (packedCounts.get(rowId) || 0) - used);
+        }
+        return { ...entry, count: count - used };
+      })
+      .filter((entry) => (Number(entry.count) || 0) > 0);
+    syncUnloadedState();
+    return packed;
+  }
+
+  function restoreToUnloaded(placements) {
+    if (!state.result || !Array.isArray(placements) || !placements.length) {
+      return;
+    }
+    const list = Array.isArray(state.result.unloaded)
+      ? state.result.unloaded
+      : [];
+    const counts = new Map();
+    placements.forEach((placement) => {
+      const id = placement.itemId;
+      if (!id) {
+        return;
+      }
+      const prev = counts.get(id);
+      counts.set(id, {
+        itemId: id,
+        name: prev ? prev.name : placement.name || "",
+        sku: prev ? prev.sku : placement.sku || "",
+        count: (prev ? prev.count : 0) + 1,
+      });
+    });
+    counts.forEach((entry, id) => {
+      const existing = list.find((item) => item.itemId === id);
+      if (existing) {
+        existing.count = (Number(existing.count) || 0) + entry.count;
+      } else {
+        list.push(entry);
+      }
+    });
+    state.result.unloaded = list;
+    syncUnloadedState();
+  }
+
+  function addManualContainer(kind) {
+    if (!state.manualMode) {
+      showToast("先进入手动微调，再添加柜子。");
+      return;
+    }
+    if (!state.result || !state.result.ok) {
+      showToast("先完成一次装柜计算，再添加柜子。");
+      return;
+    }
+    pushManualHistory();
+    const base = kind === "small" ? state.smallContainer : state.container;
+    const count = (state.extraTabs || []).filter(
+      (entry) => entry.kind === kind
+    ).length;
+    const label =
+      kind === "small" ? `增补小柜${count + 1}` : `增补大柜${count + 1}`;
+    const template = {
+      ...base,
+      id: `${base.id || "custom"}-${kind}-${Date.now()}`,
+      name: label,
+    };
+    if (kind === "small") {
+      template.defaultTopLoadKg =
+        template.defaultTopLoadKg ?? state.container.defaultTopLoadKg;
+    }
+    const entry = { id: `extra-${createId()}`, kind, label, template };
+    state.extraTabs.push(entry);
+    const index = state.result.containers.length;
+    state.result.containers.push(
+      emptyResultContainer(template, label, index + 1, entry.id)
+    );
+    const packed = packUnloadedInto(template);
+    if (packed) {
+      state.result.containers[index] = {
+        ...packed,
+        index: index + 1,
+        label,
+        container: template,
+        extraId: entry.id,
+      };
+      state.manualByTab[String(index)] = packed.placements.map(
+        (placement, position) => ({
+          ...placement,
+          id: `plan-${index}-${position}-${createId()}`,
+          manual: true,
+          source: "plan",
+        })
+      );
+    } else {
+      state.manualByTab[String(index)] = [];
+    }
+    delete state.manualOverride[String(index)];
+    state.activeTab = index;
+    skipAutoManualImport = true;
+    renderResult(state.result);
+    skipAutoManualImport = false;
+    saveState();
+    if (packed) {
+      const loaded = packed.placements.length;
+      const rest = Number(state.result.unloadedCount) || 0;
+      showToast(
+        `已新增「${label}」并装入 ${loaded} 件剩余货物${
+          rest ? `，还有 ${rest} 件未装` : "，全部货物已装入"
+        }。`
+      );
+    } else {
+      const rest = Number(state.result.unloadedCount) || 0;
+      showToast(
+        rest
+          ? `已新增「${label}」（空柜）：剩余 ${rest} 件装不下这个柜型，可试试「＋ 大柜」。`
+          : `已新增「${label}」（空柜），已切换到该柜。`
+      );
+    }
+  }
+
+  function deleteManualContainer() {
+    if (!state.manualMode) {
+      showToast("先进入手动微调，再删除柜子。");
+      return;
+    }
+    const containers = state.result && state.result.containers;
+    if (!containers || containers.length <= 1) {
+      showToast("至少保留一个柜子。");
+      return;
+    }
+    const index = state.activeTab;
+    const target = containers[index];
+    if (!target) {
+      return;
+    }
+    pushManualHistory();
+    const view = containerViews()[index];
+    const removedUnits = view ? view.units : 0;
+    restoreToUnloaded(view ? view.placements : target.placements);
+    const extraId = target.extraId;
+    containers.splice(index, 1);
+    containers.forEach((container, position) => {
+      container.index = position + 1;
+    });
+    if (extraId) {
+      state.extraTabs = (state.extraTabs || []).filter(
+        (entry) => entry.id !== extraId
+      );
+    }
+    const remap = (value) => (value > index ? value - 1 : value);
+    const nextByTab = {};
+    Object.entries(state.manualByTab || {}).forEach(([key, list]) => {
+      const old = Number(key);
+      if (!Number.isInteger(old) || old === index) {
+        return;
+      }
+      nextByTab[String(remap(old))] = list;
+    });
+    state.manualByTab = nextByTab;
+    const nextOverride = {};
+    Object.entries(state.manualOverride || {}).forEach(([key, value]) => {
+      const old = Number(key);
+      if (value !== true || !Number.isInteger(old) || old === index) {
+        return;
+      }
+      nextOverride[String(remap(old))] = true;
+    });
+    state.manualOverride = nextOverride;
+    state.activeTab = Math.max(0, Math.min(index, containers.length - 1));
+    if (renderer) {
+      renderer.selectManual(null);
+    }
+    skipAutoManualImport = true;
+    renderResult(state.result);
+    skipAutoManualImport = false;
+    saveState();
+    showToast(
+      `已删除「${target.label}」${
+        removedUnits ? `，${removedUnits} 件货物回到未装载` : ""
+      }，可点「撤回」恢复。`
+    );
+  }
+
   function invalidateManualCopies() {
     if (!Object.keys(state.manualByTab).length) {
       return;
@@ -1917,6 +2373,9 @@
   }
 
   function ensureManualPlanLoaded() {
+    if (skipAutoManualImport) {
+      return false;
+    }
     if (!state.manualMode || !renderer || manualItems().length) {
       return false;
     }
@@ -1976,8 +2435,10 @@
       showToast("本柜没有可导入的自动摆放货物。");
       return;
     }
+    const snap = snapshotManualState();
     state.manualByTab[String(state.activeTab)] = items;
     delete state.manualOverride[String(state.activeTab)];
+    pushManualHistory(snap);
     syncManualScene();
     renderer.selectManual(items[0].id);
     refreshManualPanel();
@@ -2073,6 +2534,10 @@
     const canMove = Boolean(selected) && containers.length > 1;
     elements.manualMoveTarget.disabled = !canMove;
     elements.manualMoveButton.disabled = !canMove;
+    elements.manualUndoButton.disabled = !manualHistory.length;
+    elements.manualAddBigButton.disabled = !state.result || !state.result.ok;
+    elements.manualAddSmallButton.disabled = !state.result || !state.result.ok;
+    elements.manualDeleteContainerButton.disabled = containers.length <= 1;
     elements.manualImportButton.disabled = planCount === 0;
     elements.manualImportButton.textContent = !list.length
       ? "⇩ 导入自动方案"
@@ -2226,7 +2691,9 @@
       item.cylinderLength = box.cylinderLength;
       item.cylinderAxis = box.cylinderAxis;
     }
+    const snap = snapshotManualState();
     list.push(item);
+    pushManualHistory(snap);
     renderer.setManualPlacements(list);
     renderer.setManualDraft(box);
     renderer.selectManual(item.id);
@@ -2250,6 +2717,7 @@
     if (!item || !template) {
       return;
     }
+    const snap = snapshotManualState();
     const prev = {
       x: item.x,
       y: item.y,
@@ -2316,6 +2784,7 @@
       showToast("旋转后会与相邻货物重叠，先挪开一点再旋转。");
       return;
     }
+    pushManualHistory(snap);
     renderer.requestDraw();
     refreshManualPanel();
     saveState();
@@ -2327,6 +2796,7 @@
     if (!item || !renderer || !template) {
       return;
     }
+    const snap = snapshotManualState();
     if (axis === "x" || axis === "y") {
       const step = 100;
       const isX = axis === "x";
@@ -2345,6 +2815,7 @@
       }
       item.x = nextX;
       item.y = nextY;
+      pushManualHistory(snap);
       renderer.requestDraw();
       refreshManualPanel();
       saveState();
@@ -2374,6 +2845,7 @@
       return;
     }
     item.z = target;
+    pushManualHistory(snap);
     renderer.requestDraw();
     refreshManualPanel();
     saveState();
@@ -2388,7 +2860,9 @@
       showToast("柜底这个位置被其他货物占着，先平移到空位再落地。");
       return;
     }
+    const snap = snapshotManualState();
     item.z = 0;
+    pushManualHistory(snap);
     renderer.requestDraw();
     refreshManualPanel();
     saveState();
@@ -2405,7 +2879,9 @@
     if (index === -1) {
       return;
     }
+    const snap = snapshotManualState();
     list.splice(index, 1);
+    pushManualHistory(snap);
     if (!list.length) {
       state.manualOverride[String(state.activeTab)] = true;
     }
@@ -2483,6 +2959,7 @@
       y: 0,
       z: 0,
     };
+    const snap = snapshotManualState();
     source.splice(index, 1);
     const targetKey = String(targetIndex);
     let targetList = state.manualByTab[targetKey];
@@ -2520,6 +2997,7 @@
     if (!source.length) {
       state.manualOverride[String(sourceIndex)] = true;
     }
+    pushManualHistory(snap);
     state.activeTab = targetIndex;
     renderActiveContainer();
     if (renderer) {
@@ -2541,7 +3019,9 @@
     if (!list.length) {
       return;
     }
+    const snap = snapshotManualState();
     list.length = 0;
+    pushManualHistory(snap);
     delete state.manualOverride[String(state.activeTab)];
     renderer.selectManual(null);
     syncManualScene();
@@ -2694,6 +3174,7 @@
         manualFormat: 2,
         manualByTab,
         manualOverride,
+        extraTabs: state.extraTabs || [],
       };
       const base = shareBaseUrl();
       swapped = base !== window.location.href;
@@ -2744,6 +3225,9 @@
     state.viewMode = "iso";
     state.manualByTab = {};
     state.manualOverride = {};
+    state.extraTabs = [];
+    manualHistory.length = 0;
+    updateUndoButton();
     setContainerInputs();
     renderCargoRows();
     showEmpty();
@@ -2791,6 +3275,7 @@
       this.onManualAdd = null;
       this.onManualSelectionChange = null;
       this.onManualChange = null;
+      this.onManualDragStart = null;
       this.resizeObserver = new ResizeObserver(() => this.resize());
       this.resizeObserver.observe(wrap);
       this.bindEvents();
@@ -3226,6 +3711,9 @@
           : null;
       if (mode === "plane" && !planePoint) {
         mode = "side";
+      }
+      if (this.onManualDragStart) {
+        this.onManualDragStart();
       }
       this.pointerId = event.pointerId;
       this.manualDrag = {
@@ -5292,6 +5780,21 @@
       }
     });
     document.addEventListener("keydown", (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+        const tag = String(
+          (event.target && event.target.tagName) || ""
+        ).toLowerCase();
+        if (
+          state.manualMode &&
+          tag !== "input" &&
+          tag !== "textarea" &&
+          tag !== "select"
+        ) {
+          event.preventDefault();
+          undoManual();
+          return;
+        }
+      }
       if (event.key === "Escape" && !elements.importModal.hidden) {
         closeImportModal();
       }
@@ -5400,6 +5903,17 @@
     });
     elements.manualClearButton.addEventListener("click", clearManualItems);
     elements.manualImportButton.addEventListener("click", importPlanToManual);
+    elements.manualAddBigButton.addEventListener("click", () =>
+      addManualContainer("big")
+    );
+    elements.manualAddSmallButton.addEventListener("click", () =>
+      addManualContainer("small")
+    );
+    elements.manualDeleteContainerButton.addEventListener(
+      "click",
+      deleteManualContainer
+    );
+    elements.manualUndoButton.addEventListener("click", undoManual);
     [
       elements.manualLength,
       elements.manualWidth,
@@ -5513,7 +6027,19 @@
     );
     renderer.onManualAdd = (position) => addManualAt(position);
     renderer.onManualSelectionChange = () => refreshManualPanel();
+    renderer.onManualDragStart = () => {
+      dragStartSnapshot = snapshotManualState();
+    };
     renderer.onManualChange = () => {
+      if (dragStartSnapshot) {
+        if (
+          JSON.stringify(dragStartSnapshot) !==
+          JSON.stringify(snapshotManualState())
+        ) {
+          pushManualHistory(dragStartSnapshot);
+        }
+        dragStartSnapshot = null;
+      }
       refreshManualPanel();
       saveState();
     };
@@ -5525,7 +6051,7 @@
     showEmpty();
 
     // A first calculation makes the initial screen immediately useful.
-    calculate();
+    calculate({ preserveExtras: true });
     if (openedSharedPlan) {
       trimSharedResultToManualPlan();
       refreshResultDisplay();

@@ -1,10 +1,10 @@
-const CACHE_NAME = "container-loader-v57";
+const CACHE_NAME = "container-loader-v64";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=21",
+  "./styles.css?v=24",
   "./packing.js?v=27",
-  "./app.js?v=57",
+  "./app.js?v=64",
   "./xlsx.full.min.js",
   "./manifest.webmanifest",
   "./icon-192.png",

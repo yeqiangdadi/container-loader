@@ -16,7 +16,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon-192.png" type="image/png" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <link rel="stylesheet" href="./styles.css?v=21" />
+    <link rel="stylesheet" href="./styles.css?v=24" />
   </head>
   <body>
     <div class="app-shell">
@@ -344,6 +344,12 @@
                       <label>高 mm<input id="manualHeight" type="number" min="50" step="50" value="1000" /></label>
                       <label>重 kg<input id="manualWeight" type="number" min="0" step="10" value="500" /></label>
                     </div>
+                    <div class="manual-tools">
+                      <button class="manual-button" id="manualAddBigButton" type="button" title="新增一个空的大柜">＋ 大柜</button>
+                      <button class="manual-button" id="manualAddSmallButton" type="button" title="新增一个空的小柜">＋ 小柜</button>
+                      <button class="manual-button" id="manualDeleteContainerButton" type="button" title="删除当前柜，可用撤回恢复">删除本柜</button>
+                      <button class="manual-button" id="manualUndoButton" type="button" title="撤回上一步手动操作（Ctrl / ⌘ + Z）">撤回</button>
+                    </div>
                     <div class="manual-actions">
                       <div class="manual-move">
                         <select id="manualMoveTarget" aria-label="选择要移动到的柜"></select>
@@ -362,7 +368,7 @@
                       <button class="manual-button" id="manualDeleteButton" type="button">删除</button>
                       <button class="manual-button quiet" id="manualClearButton" type="button">清空</button>
                     </div>
-                    <p class="manual-hint">点柜内货物即选中，按钮只作用于选中的这件 · 宽±/长± 每次 100 mm · 键盘：←→ 沿宽、↑↓ 沿长，Shift+↑↓ 升降 · 高度不设上限，可抬出柜顶再平移对调 · 选中后可用「移动到该柜」把货物挪到另一柜 · 「添加货物」先选类型再点柜内 · 拖到货物上自动叠放 · Shift+拖动微调 · Esc 退出</p>
+                    <p class="manual-hint">「＋ 大柜 / ＋ 小柜」可临时补柜，并自动装入尚未装载的货物；「删除本柜」会把柜内货物退回未装载；「撤回」（Ctrl/⌘+Z）可退回上一步手动操作 · 点柜内货物即选中，按钮只作用于选中的这件 · 宽±/长± 每次 100 mm · 键盘：←→ 沿宽、↑↓ 沿长，Shift+↑↓ 升降 · 高度不设上限，可抬出柜顶再平移对调 · 选中后可用「移动到该柜」把货物挪到另一柜 · 「添加货物」先选类型再点柜内 · 拖到货物上自动叠放 · Shift+拖动微调 · Esc 退出</p>
                   </div>
                 </div>
               </section>
@@ -597,6 +603,6 @@ A002	纸箱B	800	600	500	120	25"></textarea>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script src="./xlsx.full.min.js"></script>
     <script src="./packing.js?v=27"></script>
-    <script src="./app.js?v=57"></script>
+    <script src="./app.js?v=64"></script>
   </body>
 </html>
